@@ -66,6 +66,8 @@ public class FeedParser {
     /// - Returns: The parsed `Result`.
     public func parse() -> Result<Feed, ParserError> {
         
+        var lastModified: Date?
+        
         if let url = url {
             // The `Data(contentsOf:)` initializer doesn't handle the `feed` URI scheme. As such,
             // it's sanitized first, in case it's in fact a `feed` scheme.
@@ -74,9 +76,12 @@ public class FeedParser {
             }
 
             do {
-                data = try Data(contentsOf: sanitizedSchemeUrl)
-                if url.absoluteString.contains("sport.sky") {
-                    data = try convertToUTF8(data: data, from: url)
+                if url.isSkySport {
+                    let download = try downloadWithLastModified(from: sanitizedSchemeUrl)
+                    data = try convertToUTF8(data: download.data, from: url)
+                    lastModified = download.lastModified
+                } else {
+                    data = try Data(contentsOf: sanitizedSchemeUrl)
                 }
             } catch {
                 return .failure(.internalError(reason: error.localizedDescription))
@@ -89,9 +94,13 @@ public class FeedParser {
             }
             switch feedDataType {
             case .json: parser = JSONFeedParser(data: data)
-            case .xml:  parser = XMLFeedParser(data: data)
+            case .xml:  parser = XMLFeedParser(data: data.droppingLeadingWhitespace())
             }
-            return parser!.parse()
+            let result = parser!.parse()
+            if let url = url, url.isSkySport, case .success(.rss(let feed)) = result {
+                feed.correctSkySportDates(lastModified: lastModified)
+            }
+            return result
         }
         
         if let xmlStream = xmlStream {
@@ -147,6 +156,32 @@ public class FeedParser {
         xmlFeedParser.xmlParser.abortParsing()
     }
     
+    /// Downloads the content of the given URL along with its `Last-Modified` date, which `Data(contentsOf:)`
+    /// doesn't provide. Like `Data(contentsOf:)`, it blocks the current thread.
+    private func downloadWithLastModified(from url: URL) throws -> (data: Data, lastModified: Date?) {
+        var result: Result<(data: Data, lastModified: Date?), Error> = .failure(URLError(.unknown))
+        let semaphore = DispatchSemaphore(value: 0)
+        
+        URLSession.shared.dataTask(with: url) { data, response, error in
+            defer { semaphore.signal() }
+            if let error = error {
+                result = .failure(error)
+                return
+            }
+            guard let data = data, let response = response as? HTTPURLResponse, 200..<300 ~= response.statusCode else {
+                result = .failure(URLError(.badServerResponse))
+                return
+            }
+            let header = response.allHeaderFields.first {
+                ($0.key as? String)?.caseInsensitiveCompare("Last-Modified") == .orderedSame
+            }
+            result = .success((data, (header?.value as? String)?.toDate(from: .rfc822)))
+        }.resume()
+        
+        semaphore.wait()
+        return try result.get()
+    }
+    
     private func convertToUTF8(data: Data?, from url: URL) throws -> Data {
         guard let data = data else {
             throw NSError(
@@ -191,4 +226,60 @@ public class FeedParser {
         cleanedString = cleanedString.components(separatedBy: invalidXMLCharacters).joined()
         return cleanedString
     }
+}
+
+extension Data {
+    
+    /// Some feeds (e.g. Eurohoops) start with an empty line, but `XMLParser` fails when anything
+    /// comes before the XML declaration.
+    func droppingLeadingWhitespace() -> Data {
+        let whitespace: Set<UInt8> = [0x09, 0x0A, 0x0D, 0x20]
+        guard let first = first, whitespace.contains(first) else { return self }
+        return Data(drop(while: { whitespace.contains($0) }))
+    }
+    
+}
+
+extension URL {
+    
+    var isSkySport: Bool {
+        return host?.contains("sport.sky") == true
+    }
+    
+}
+
+extension RSSFeed {
+    
+    /// Sky Sport writes the Italian local time in its dates but labels it as GMT, so they are one hour
+    /// ahead in winter and two in summer.
+    ///
+    /// The dates are left as they are once Sky Sport fixes them, that is when `lastBuildDate` is no longer
+    /// ahead of the server's `Last-Modified` date.
+    ///
+    /// - Parameter lastModified: The `Last-Modified` date of the feed, if known.
+    func correctSkySportDates(lastModified: Date?) {
+        if let lastBuildDate = lastBuildDate, let lastModified = lastModified,
+           lastBuildDate.timeIntervalSince(lastModified) < 30 * 60 {
+            return
+        }
+        guard let italianTimeZone = TimeZone(identifier: "Europe/Rome") else { return }
+        pubDate = pubDate?.readingGMTTime(in: italianTimeZone)
+        lastBuildDate = lastBuildDate?.readingGMTTime(in: italianTimeZone)
+        items?.forEach { $0.pubDate = $0.pubDate?.readingGMTTime(in: italianTimeZone) }
+    }
+    
+}
+
+extension Date {
+    
+    /// Returns the date that shows, in the given time zone, the same day and time that this one shows in GMT.
+    func readingGMTTime(in timeZone: TimeZone) -> Date? {
+        guard let gmt = TimeZone(secondsFromGMT: 0) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = gmt
+        let components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: self)
+        calendar.timeZone = timeZone
+        return calendar.date(from: components)
+    }
+    
 }

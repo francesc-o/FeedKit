@@ -225,4 +225,21 @@ class RSS2Tests: BaseTestCase {
         
     }
     
+    func testLeadingWhitespaceBeforeXMLDeclaration() throws {
+        
+        // Given
+        let data = try Data(contentsOf: fileURL("RSS2", type: "xml"))
+        let expected = try FeedParser(data: data).parse().get().rssFeed
+        XCTAssertEqual(expected?.items?.isEmpty, false)
+        
+        for whitespace in ["\n", "\r\n", " \t\n\n"] {
+            // When
+            let feed = try FeedParser(data: Data(whitespace.utf8) + data).parse().get().rssFeed
+            
+            // Then
+            XCTAssertEqual(feed, expected)
+        }
+        
+    }
+    
 }
