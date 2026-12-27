@@ -75,7 +75,7 @@ public class FeedParser {
 
             do {
                 data = try Data(contentsOf: sanitizedSchemeUrl)
-                if url.absoluteString.contains("sport.sky") {
+                if url.isSkySport {
                     data = try convertToUTF8(data: data, from: url)
                 }
             } catch {
@@ -91,7 +91,11 @@ public class FeedParser {
             case .json: parser = JSONFeedParser(data: data)
             case .xml:  parser = XMLFeedParser(data: data.droppingLeadingWhitespace())
             }
-            return parser!.parse()
+            let result = parser!.parse()
+            if let url = url, url.isSkySport, case .success(.rss(let feed)) = result {
+                feed.correctSkySportDates()
+            }
+            return result
         }
         
         if let xmlStream = xmlStream {
@@ -201,6 +205,41 @@ extension Data {
         let whitespace: Set<UInt8> = [0x09, 0x0A, 0x0D, 0x20]
         guard let first = first, whitespace.contains(first) else { return self }
         return Data(drop(while: { whitespace.contains($0) }))
+    }
+    
+}
+
+extension URL {
+    
+    var isSkySport: Bool {
+        return host?.contains("sport.sky") == true
+    }
+    
+}
+
+extension RSSFeed {
+    
+    /// Sky Sport writes the Italian local time in its dates but labels it as GMT, so they are one hour
+    /// ahead in winter and two in summer.
+    func correctSkySportDates() {
+        guard let italianTimeZone = TimeZone(identifier: "Europe/Rome") else { return }
+        pubDate = pubDate?.readingGMTTime(in: italianTimeZone)
+        lastBuildDate = lastBuildDate?.readingGMTTime(in: italianTimeZone)
+        items?.forEach { $0.pubDate = $0.pubDate?.readingGMTTime(in: italianTimeZone) }
+    }
+    
+}
+
+extension Date {
+    
+    /// Returns the date that shows, in the given time zone, the same day and time that this one shows in GMT.
+    func readingGMTTime(in timeZone: TimeZone) -> Date? {
+        guard let gmt = TimeZone(secondsFromGMT: 0) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = gmt
+        let components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: self)
+        calendar.timeZone = timeZone
+        return calendar.date(from: components)
     }
     
 }
