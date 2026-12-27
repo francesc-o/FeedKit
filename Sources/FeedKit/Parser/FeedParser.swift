@@ -66,6 +66,8 @@ public class FeedParser {
     /// - Returns: The parsed `Result`.
     public func parse() -> Result<Feed, ParserError> {
         
+        var lastModified: Date?
+        
         if let url = url {
             // The `Data(contentsOf:)` initializer doesn't handle the `feed` URI scheme. As such,
             // it's sanitized first, in case it's in fact a `feed` scheme.
@@ -74,9 +76,12 @@ public class FeedParser {
             }
 
             do {
-                data = try Data(contentsOf: sanitizedSchemeUrl)
                 if url.isSkySport {
-                    data = try convertToUTF8(data: data, from: url)
+                    let download = try downloadWithLastModified(from: sanitizedSchemeUrl)
+                    data = try convertToUTF8(data: download.data, from: url)
+                    lastModified = download.lastModified
+                } else {
+                    data = try Data(contentsOf: sanitizedSchemeUrl)
                 }
             } catch {
                 return .failure(.internalError(reason: error.localizedDescription))
@@ -93,7 +98,7 @@ public class FeedParser {
             }
             let result = parser!.parse()
             if let url = url, url.isSkySport, case .success(.rss(let feed)) = result {
-                feed.correctSkySportDates()
+                feed.correctSkySportDates(lastModified: lastModified)
             }
             return result
         }
@@ -149,6 +154,32 @@ public class FeedParser {
     public func abortParsing() {
         guard let xmlFeedParser = parser as? XMLFeedParser else { return }
         xmlFeedParser.xmlParser.abortParsing()
+    }
+    
+    /// Downloads the content of the given URL along with its `Last-Modified` date, which `Data(contentsOf:)`
+    /// doesn't provide. Like `Data(contentsOf:)`, it blocks the current thread.
+    private func downloadWithLastModified(from url: URL) throws -> (data: Data, lastModified: Date?) {
+        var result: Result<(data: Data, lastModified: Date?), Error> = .failure(URLError(.unknown))
+        let semaphore = DispatchSemaphore(value: 0)
+        
+        URLSession.shared.dataTask(with: url) { data, response, error in
+            defer { semaphore.signal() }
+            if let error = error {
+                result = .failure(error)
+                return
+            }
+            guard let data = data, let response = response as? HTTPURLResponse, 200..<300 ~= response.statusCode else {
+                result = .failure(URLError(.badServerResponse))
+                return
+            }
+            let header = response.allHeaderFields.first {
+                ($0.key as? String)?.caseInsensitiveCompare("Last-Modified") == .orderedSame
+            }
+            result = .success((data, (header?.value as? String)?.toDate(from: .rfc822)))
+        }.resume()
+        
+        semaphore.wait()
+        return try result.get()
     }
     
     private func convertToUTF8(data: Data?, from url: URL) throws -> Data {
@@ -221,7 +252,16 @@ extension RSSFeed {
     
     /// Sky Sport writes the Italian local time in its dates but labels it as GMT, so they are one hour
     /// ahead in winter and two in summer.
-    func correctSkySportDates() {
+    ///
+    /// The dates are left as they are once Sky Sport fixes them, that is when `lastBuildDate` is no longer
+    /// ahead of the server's `Last-Modified` date.
+    ///
+    /// - Parameter lastModified: The `Last-Modified` date of the feed, if known.
+    func correctSkySportDates(lastModified: Date?) {
+        if let lastBuildDate = lastBuildDate, let lastModified = lastModified,
+           lastBuildDate.timeIntervalSince(lastModified) < 30 * 60 {
+            return
+        }
         guard let italianTimeZone = TimeZone(identifier: "Europe/Rome") else { return }
         pubDate = pubDate?.readingGMTTime(in: italianTimeZone)
         lastBuildDate = lastBuildDate?.readingGMTTime(in: italianTimeZone)

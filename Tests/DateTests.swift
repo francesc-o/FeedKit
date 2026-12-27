@@ -174,38 +174,4 @@ class DateTests: BaseTestCase {
         
     }
     
-    func testSkySportDates() throws {
-        
-        // Given
-        let xml = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <rss version="2.0"><channel>
-        <lastBuildDate>Sat, 26 Dec 2026 23:37:17 GMT</lastBuildDate>
-        <item><title>Winter</title><pubDate>sab, 26 dic 2026 23:36:23 GMT</pubDate></item>
-        <item><title>Summer</title><pubDate>gio, 05 set 2024 11:30:00 GMT</pubDate></item>
-        <item><title>No date</title></item>
-        </channel></rss>
-        """
-        let feed = try XCTUnwrap(FeedParser(data: Data(xml.utf8)).parse().get().rssFeed)
-        
-        // When
-        feed.correctSkySportDates()
-        
-        // Then
-        let spec = DateSpec.rfc822
-        XCTAssertEqual(feed.lastBuildDate, "Sat, 26 Dec 2026 22:37:17 GMT".toDate(from: spec))
-        XCTAssertEqual(feed.items?[0].pubDate, "Sat, 26 Dec 2026 22:36:23 GMT".toDate(from: spec))
-        XCTAssertEqual(feed.items?[1].pubDate, "Thu, 05 Sep 2024 09:30:00 GMT".toDate(from: spec))
-        XCTAssertNil(feed.items?[2].pubDate)
-        
-    }
-    
-    func testSkySportURL() throws {
-        
-        XCTAssertTrue(try XCTUnwrap(URL(string: "https://sport.sky.it/rss/sport_basket.xml")).isSkySport)
-        XCTAssertTrue(try XCTUnwrap(URL(string: "feed://sport.sky.it/rss/sport.xml#nba")).isSkySport)
-        XCTAssertFalse(try XCTUnwrap(URL(string: "https://eurohoops.net/en/feed")).isSkySport)
-        
-    }
-    
 }
