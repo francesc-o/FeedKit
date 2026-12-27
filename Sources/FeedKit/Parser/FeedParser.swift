@@ -89,7 +89,7 @@ public class FeedParser {
             }
             switch feedDataType {
             case .json: parser = JSONFeedParser(data: data)
-            case .xml:  parser = XMLFeedParser(data: data)
+            case .xml:  parser = XMLFeedParser(data: data.droppingLeadingWhitespace())
             }
             return parser!.parse()
         }
@@ -191,4 +191,16 @@ public class FeedParser {
         cleanedString = cleanedString.components(separatedBy: invalidXMLCharacters).joined()
         return cleanedString
     }
+}
+
+extension Data {
+    
+    /// Some feeds (e.g. Eurohoops) start with an empty line, but `XMLParser` fails when anything
+    /// comes before the XML declaration.
+    func droppingLeadingWhitespace() -> Data {
+        let whitespace: Set<UInt8> = [0x09, 0x0A, 0x0D, 0x20]
+        guard let first = first, whitespace.contains(first) else { return self }
+        return Data(drop(while: { whitespace.contains($0) }))
+    }
+    
 }
